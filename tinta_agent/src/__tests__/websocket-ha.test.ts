@@ -54,7 +54,7 @@ describe('HAWebSocketClient', () => {
 
   it('answers requests', async () => {
     await client.connect();
-    expect(await client.sendCommand({ type: 'get_config' })).toBe('get_config');
+    expect(await client.sendCommand({ type: 'get_states' })).toBe('get_states');
   });
 
   it('rejects at once when not connected', async () => {
