@@ -100,8 +100,8 @@
       "trigger": [
         {
           "platform": "state",
-          "entity_id": "group.all_persons",
-          "to": "not_home"
+          "entity_id": "zone.home",
+          "to": "0"
         }
       ],
       "action": [
@@ -135,8 +135,8 @@
       "trigger": [
         {
           "platform": "state",
-          "entity_id": "group.all_persons",
-          "to": "home"
+          "entity_id": "zone.home",
+          "from": "0"
         }
       ],
       "action": [
@@ -174,7 +174,10 @@
         {
           "service": "switch.turn_off",
           "target": {
-            "device_class": "outlet"
+            "entity_id": [
+              "switch.tv",
+              "switch.amplifier"
+            ]
           }
         }
       ]

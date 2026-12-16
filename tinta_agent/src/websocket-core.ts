@@ -1,4 +1,5 @@
 import { io, Socket } from 'socket.io-client';
+import type { HaAddress } from './ha-remote-access';
 import type { SessionReport } from './support-session';
 
 export interface TintaCommand {
@@ -208,6 +209,11 @@ export class TintaCoreSocket {
     if (!this.isRegistered()) return false;
     this.socket.emit('access_toggle', { enabled });
     return true;
+  }
+
+  // Core points the tunnel at it.
+  sendHaAddress({ port, ssl }: HaAddress) {
+    if (this.isRegistered()) this.socket.emit('ha_address', { port, ssl });
   }
 
   sendMetrics(metrics: {

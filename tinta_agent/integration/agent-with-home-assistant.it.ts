@@ -4,8 +4,8 @@
 //
 //   docker build -t tinta-agent:it . && npm run test:integration
 //
-// Uses host networking and ports 8123/3100: run it in CI or on a development
-// machine, not next to a Home Assistant in use.
+// Uses host networking and ports 8124/3100: run it in CI or on a development
+// machine.
 import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import { createServer, type Server as HttpServer } from 'node:http';
@@ -19,7 +19,8 @@ import templates from './templates.json';
 
 const AGENT_IMAGE = process.env.AGENT_IMAGE ?? 'tinta-agent:it';
 const HA_IMAGE = process.env.HA_IMAGE ?? 'ghcr.io/home-assistant/home-assistant:stable';
-const HA = 'http://127.0.0.1:8123';
+const PORT = 8124; // not the default: the agent has to find out
+const HA = `http://127.0.0.1:${PORT}`;
 const ORIGIN = `${HA}/`;
 const INSTALL_CODE = '00000000-0000-4000-8000-000000000001';
 const CLIENT_ID = '00000000-0000-4000-8000-000000000002';
@@ -44,6 +45,9 @@ async function post(url: string, body: unknown, token?: string) {
 }
 const status = async (token: string) =>
   (await fetch(`${HA}/api/config`, { headers: { Authorization: `Bearer ${token}` } })).status;
+
+const throughTunnel = async () =>
+  (await fetch(`${HA}/manifest.json`, { headers: { 'X-Forwarded-For': '203.0.113.7' } })).status;
 
 async function tokenFor(code: string): Promise<string> {
   const res = await post('/auth/token', new URLSearchParams({
@@ -92,14 +96,14 @@ describe('agent and Home Assistant', () => {
     const data = path.join(dir, 'data');
     fs.mkdirSync(config);
     fs.mkdirSync(data);
-    docker('run', '-d', '--name', 'tinta-it-ha', '--network', 'host', '-v', `${config}:/config`, HA_IMAGE);
+    docker('run', '-d', '--name', 'tinta-it-ha', '--network', 'host', '-e', `SETUP_PORT=${PORT}`, '-v', `${config}:/config`, HA_IMAGE);
     await until(async () => {
       if ((await fetch(`${HA}/api/onboarding`)).status !== 200) throw new Error('Home Assistant is starting');
     }, 300_000);
     const owner = await post('/api/onboarding/users', {
       client_id: ORIGIN, name: 'Owner', username: 'owner', password: 'owner-password', language: 'de',
     });
-    home = new HAWebSocketClient({ host: '127.0.0.1', port: 8123, token: await tokenFor(owner.body.auth_code) });
+    home = new HAWebSocketClient({ host: '127.0.0.1', port: PORT, token: await tokenFor(owner.body.auth_code) });
     await home.connect();
     const agentToken = await home.sendCommand<string>({
       type: 'auth/long_lived_access_token', client_name: 'agent', lifespan: 1,
@@ -127,7 +131,7 @@ describe('agent and Home Assistant', () => {
       '-v', `${config}:/config`, '-v', `${data}:/data`,
       '-e', `TINTA_INSTALL_TOKEN=${INSTALL_CODE}`,
       '-e', `TINTA_CORE_WS=ws://127.0.0.1:${port}/tinta/ws`,
-      '-e', 'HA_HOST=127.0.0.1', '-e', 'HA_PORT=8123',
+      '-e', 'HA_HOST=127.0.0.1', '-e', `HA_PORT=${PORT}`,
       '-e', `SUPERVISOR_TOKEN=${agentToken}`,
       '--entrypoint', 'node', AGENT_IMAGE, '/app/dist/agent.js',
     );
@@ -152,6 +156,19 @@ describe('agent and Home Assistant', () => {
     expect((await home.sendCommand({ type: 'get_config' })).external_url).toBe('https://hub.example.test');
   });
 
+  it('makes Home Assistant accept the tunnel, for good, and says where it listens', async () => {
+    const settings = await until(async () => {
+      const s = await home.sendCommand<any>({ type: 'http/config' });
+      if (s.pending || !s.stable.use_x_forwarded_for) throw new Error('not confirmed yet');
+      return s;
+    }, 150_000);
+    expect(settings).toMatchObject({ active_config_type: 'stable', revert_at: null });
+    expect(settings.stable).toMatchObject({ server_port: PORT, trusted_proxies: ['127.0.0.1/32'] });
+    expect(await throughTunnel()).toBe(200);
+    expect(of('ha_address').at(-1)).toEqual({ port: PORT, ssl: false });
+    expect(fs.readFileSync(path.join(dir, 'config', 'configuration.yaml'), 'utf8')).not.toContain('http:');
+  });
+
   it('lets support in, and out again with everything it left behind', async () => {
     await home.sendCommand({ type: 'input_boolean/create', name: 'Bedroom lamp' });
     grant('session-1', 'first-password');
@@ -161,7 +178,7 @@ describe('agent and Home Assistant', () => {
 
     const turnOn = await post('/api/services/input_boolean/turn_on', { entity_id: 'input_boolean.bedroom_lamp' }, support);
     expect(turnOn.status).toBe(200);
-    const ws = new HAWebSocketClient({ host: '127.0.0.1', port: 8123, token: support });
+    const ws = new HAWebSocketClient({ host: '127.0.0.1', port: PORT, token: support });
     await ws.connect();
     await ws.sendCommand({ type: 'config/auth/create', name: 'Helper', group_ids: ['system-admin'] });
     ws.disconnect();
@@ -213,11 +230,7 @@ describe('agent and Home Assistant', () => {
       expect(await homeState(used)).toBe('on'); // the household's choice
       expect(await homeState(unused)).toBe('off');
     }, 120_000);
-    // The http: section the agent added is valid and lets the tunnel through.
-    const viaTunnel = await fetch(`${HA}/api/config`, {
-      headers: { Authorization: `Bearer ${support}`, 'X-Forwarded-For': '203.0.113.7' },
-    });
-    expect(viaTunnel.status).toBe(200);
+    expect(await throughTunnel()).toBe(200);
 
     // The household ends it here: that counts at once, and Core is told.
     await until(async () => expect(await homeState(SWITCH)).toBe('on'));
@@ -243,7 +256,7 @@ describe('agent and Home Assistant', () => {
   it('never told Core what is in the home', () => {
     expect([...new Set(heard.map(([event]) => event))].sort()).toEqual(expect.arrayContaining(['register']));
     for (const [event] of heard) {
-      expect(['register', 'heartbeat', 'metrics', 'access_toggle', 'activity_log', 'security_alert', 'template_result'])
+      expect(['register', 'ha_address', 'heartbeat', 'metrics', 'access_toggle', 'activity_log', 'security_alert', 'template_result'])
         .toContain(event);
     }
     expect(JSON.stringify(heard)).not.toMatch(/lamp|bedroom/i);

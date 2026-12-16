@@ -18,7 +18,7 @@ Home Assistant (in the home)
 ```
 
 - **Status**: reports every 30 seconds that it is there, and every 5 minutes a few numbers (see [Privacy](#privacy)).
-- **Remote access**: runs its own Cloudflare Tunnel, so no router or port setup is needed.
+- **Remote access**: runs its own Cloudflare Tunnel, so no router or port setup is needed. If Home Assistant refuses the tunnel, the agent adds it to the trusted proxies, which restarts Home Assistant once.
 - **Support access**: only when the household opens it, for a limited time (see [Support access](#support-access)).
 - **Automations**: creates automations from Tinta Lab templates. They start switched off and can be edited like your own.
 - **Commands**: carries out a fixed set of actions on lights, switches, covers, climate devices and alarm panels (`src/entities.ts`) when Tinta Lab asks for them.
@@ -56,6 +56,7 @@ Sent to Tinta Lab:
 
 - that the agent is running, its version and that of Home Assistant,
 - CPU, memory and disk usage, uptime, number of devices and of automations,
+- the port Home Assistant listens on and whether it uses HTTPS,
 - the switch for support access (on/off),
 - for each support session, the number of changes made, and the findings of the login check. A finding contains the internal id of a user or a newly created user name,
 - whether a command or an automation could be carried out, with Home Assistant's error message if not.
@@ -82,7 +83,7 @@ cd tinta_agent
 npm ci
 npm test                                  # unit tests
 docker build -t tinta-agent:it .
-npm run test:integration                  # the image against a real Home Assistant (uses ports 8123 and 3100)
+npm run test:integration                  # the image against a real Home Assistant (uses ports 8124 and 3100)
 ```
 
 Outside of Home Assistant OS the agent can be started with `HA_HOST`, `HA_PORT`, `HA_SSL` and a long-lived access token in `SUPERVISOR_TOKEN`; the integration test shows how.

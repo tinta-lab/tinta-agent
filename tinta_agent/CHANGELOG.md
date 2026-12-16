@@ -8,6 +8,10 @@
 - The check for new administrators covers the whole session. After a reconnect it used to start over and could miss one.
 - If Tinta Lab can't be reached when you turn the switch on, a message in Home Assistant says so.
 
+**Remote access**
+- Works with Home Assistant 2026.8 and later. New installations no longer read the web server settings from `configuration.yaml` and listen on port 80; the agent now uses Home Assistant's own settings (Settings → System → Network). If remote access was blocked, Home Assistant restarts once after this update.
+- The section the agent had added to `configuration.yaml` is removed where it is no longer used, and with it the repair notice about it.
+
 **Privacy**
 - Only the number of changes made by support is sent to Tinta Lab, no longer which devices were changed.
 

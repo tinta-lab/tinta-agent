@@ -128,7 +128,7 @@ export class HAWebSocketClient {
     if (msg.type === 'pong') pending.resolve(null);
     else if (msg.type === 'result') {
       if (msg.success) pending.resolve(msg.result);
-      else pending.reject(new Error(msg.error?.message ?? 'HA error'));
+      else pending.reject(Object.assign(new Error(msg.error?.message ?? 'HA error'), { code: msg.error?.code }));
     }
   }
 

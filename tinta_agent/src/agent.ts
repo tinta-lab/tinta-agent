@@ -4,7 +4,8 @@ import * as fs from 'fs';
 import { HAWebSocketClient } from './websocket-ha';
 import { TintaCoreSocket } from './websocket-core';
 import { buildHACommand } from './entities';
-import { configureHAForTunnel } from './ha-configurator';
+import { configureHAForTunnel, removeOwnHttpBlock } from './ha-configurator';
+import { RemoteAccess, type HaAddress } from './ha-remote-access';
 import { copyAvatar } from './ha-support-user';
 import { countSupportActivity } from './ha-activity-log';
 import { haRequest, type HaHttpConfig } from './ha-http';
@@ -209,15 +210,17 @@ async function main() {
   });
   copyAvatar();
 
-  // Auto-configure HA for Cloudflare tunnel on every startup
-  await configureHAForTunnel({
-    haHost: HA_HOST,
-    haPort: HA_PORT,
-    token: process.env.SUPERVISOR_TOKEN ?? '',
-    ssl: !SUPERVISOR_PROXY && process.env.HA_SSL === 'true',
-    externalUrl: EXTERNAL_URL,
-    supervisorProxy: SUPERVISOR_PROXY,
-  }, haClient);
+  let haAddress: HaAddress | null = null;
+  const remoteAccess = new RemoteAccess({
+    haClient,
+    host: process.env.HA_HOST ?? 'homeassistant', // not the Supervisor proxy
+    onAddress: address => {
+      haAddress = address;
+      coreSocket.sendHaAddress(address);
+    },
+    onTrusted: () => removeOwnHttpBlock(),
+    log,
+  });
 
   // The only Home Assistant event that concerns us is the client's switch for
   // support access. Device names and states stay in the home (Tinta Lab
@@ -236,6 +239,15 @@ async function main() {
     haVersion = (await getHAVersion()) ?? haVersion;
     await ensureAccessToggleEntity(haClient);
     await support.haReady();
+    await configureHAForTunnel({
+      haHost: HA_HOST,
+      haPort: HA_PORT,
+      token: process.env.SUPERVISOR_TOKEN ?? '',
+      ssl: !SUPERVISOR_PROXY && process.env.HA_SSL === 'true',
+      externalUrl: EXTERNAL_URL,
+      supervisorProxy: SUPERVISOR_PROXY,
+      trustTunnel: () => remoteAccess.ensure(),
+    }, haClient);
   });
 
   // Core hands back the current tunnel token on every successful register —
@@ -244,6 +256,7 @@ async function main() {
   // needing a fresh install link.
   coreSocket.onRegistered((tunnelToken) => {
     support.coreReady();
+    if (haAddress) coreSocket.sendHaAddress(haAddress);
     ensureTunnelRunning(tunnelToken);
     if (tunnelToken && tunnelToken !== creds.tunnelToken) {
       creds.tunnelToken = tunnelToken;
