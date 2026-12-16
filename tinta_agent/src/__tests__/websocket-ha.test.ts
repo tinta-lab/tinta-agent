@@ -12,6 +12,7 @@ describe('HAWebSocketClient', () => {
   let received: any[];
   let client: HAWebSocketClient;
   let silent: boolean;
+  let states: string[]; // what get_config reports, RUNNING after that
 
   async function listen(p = 0) {
     server = new WebSocketServer({ port: p });
@@ -27,7 +28,8 @@ describe('HAWebSocketClient', () => {
           return;
         }
         received.push(msg);
-        if (!silent) ws.send(JSON.stringify({ id: msg.id, type: 'result', success: true, result: msg.type }));
+        const result = msg.type === 'get_config' ? { state: states.shift() ?? 'RUNNING' } : msg.type;
+        if (!silent) ws.send(JSON.stringify({ id: msg.id, type: 'result', success: true, result }));
       });
     });
   }
@@ -39,7 +41,7 @@ describe('HAWebSocketClient', () => {
     const real = globalThis.setTimeout;
     vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: any, ms?: number, ...a: any[]) =>
       real(fn, ms && ms >= 5000 ? ms / 50 : ms, ...a)) as any);
-    sockets = []; received = []; silent = false;
+    sockets = []; received = []; silent = false; states = [];
     await listen();
     client = new HAWebSocketClient({ host: '127.0.0.1', port, token: 'good' });
   });
@@ -110,5 +112,18 @@ describe('HAWebSocketClient', () => {
     await until(() => !client.isConnected());
     await new Promise(r => setTimeout(r, 300));
     expect(sockets).toHaveLength(1);
+  });
+
+  it('waits until Home Assistant has loaded everything, but not for a dead connection', async () => {
+    await client.connect();
+    states = ['STARTING', 'STARTING'];
+    expect(await client.isStarted()).toBe(false);
+    await client.started();
+    expect(received.filter(m => m.type === 'get_config')).toHaveLength(3);
+
+    states = Array(100).fill('STARTING');
+    const waiting = client.started();
+    sockets.at(-1)!.terminate();
+    await expect(waiting).rejects.toThrow();
   });
 });

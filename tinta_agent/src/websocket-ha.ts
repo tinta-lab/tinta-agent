@@ -20,6 +20,7 @@ const CONNECT_TIMEOUT_MS = 15_000;
 const REQUEST_TIMEOUT_MS = 20_000;
 const PING_INTERVAL_MS = 30_000;
 const RECONNECT_MS = 5_000;
+const START_POLL_MS = 2_000;
 
 // Minimal Home Assistant WebSocket client (home-assistant-js-websocket is ESM
 // only). What callers can rely on:
@@ -155,6 +156,18 @@ export class HAWebSocketClient {
 
   async getStates(): Promise<Record<string, any>[]> {
     return this.sendCommand({ type: 'get_states' });
+  }
+
+  // Home Assistant answers long before it has loaded everything; until then
+  // commands and services of its integrations don't exist.
+  async isStarted(): Promise<boolean> {
+    const { state } = await this.sendCommand({ type: 'get_config' });
+    return state === undefined || state === 'RUNNING';
+  }
+
+  // Rejects if the connection drops meanwhile; onReady() then runs again.
+  async started(): Promise<void> {
+    while (!(await this.isStarted())) await new Promise(r => setTimeout(r, START_POLL_MS));
   }
 
   async callService(domain: string, service: string, serviceData: Record<string, any>): Promise<any> {

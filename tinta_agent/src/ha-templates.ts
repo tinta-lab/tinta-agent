@@ -20,6 +20,7 @@ export async function applyTemplate(
 ): Promise<'created' | 'exists'> {
   const slug = String(template?.slug ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '_');
   if (!slug || !template.automation) throw new Error('Template is incomplete');
+  if (!(await haClient.isStarted())) throw new Error('Home Assistant is still starting, try again in a minute');
   const id = `tinta_${slug}`;
   const path = `/api/config/automation/config/${id}`;
 

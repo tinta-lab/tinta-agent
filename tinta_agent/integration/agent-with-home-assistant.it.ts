@@ -165,6 +165,8 @@ describe('agent and Home Assistant', () => {
     expect(settings).toMatchObject({ active_config_type: 'stable', revert_at: null });
     expect(settings.stable).toMatchObject({ server_port: PORT, trusted_proxies: ['127.0.0.1/32'] });
     expect(await throughTunnel()).toBe(200);
+    await home.started(); // it was restarted for this
+    await until(async () => expect(await homeState(SWITCH)).toBe('off'));
     expect(of('ha_address').at(-1)).toEqual({ port: PORT, ssl: false });
     expect(fs.readFileSync(path.join(dir, 'config', 'configuration.yaml'), 'utf8')).not.toContain('http:');
   });
@@ -232,6 +234,7 @@ describe('agent and Home Assistant', () => {
     }, 120_000);
     expect(await throughTunnel()).toBe(200);
 
+    // Asked while Home Assistant was still starting, and shown all the same.
     // The household ends it here: that counts at once, and Core is told.
     await until(async () => expect(await homeState(SWITCH)).toBe('on'));
     await home.callService('input_boolean', 'turn_off', { entity_id: SWITCH });

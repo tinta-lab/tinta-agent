@@ -237,7 +237,8 @@ async function main() {
   // updated, and what Core or the clock asked for meanwhile is still to do.
   haClient.onReady(async () => {
     haVersion = (await getHAVersion()) ?? haVersion;
-    await ensureAccessToggleEntity(haClient);
+    // These two can't wait until everything is loaded: access that has to be
+    // closed, and network settings Home Assistant undoes unless confirmed.
     await support.haReady();
     await configureHAForTunnel({
       haHost: HA_HOST,
@@ -248,6 +249,8 @@ async function main() {
       supervisorProxy: SUPERVISOR_PROXY,
       trustTunnel: () => remoteAccess.ensure(),
     }, haClient);
+    await haClient.started();
+    await ensureAccessToggleEntity(haClient);
   });
 
   // Core hands back the current tunnel token on every successful register —
