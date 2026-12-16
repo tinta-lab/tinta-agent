@@ -1,6 +1,8 @@
 import { io, Socket } from 'socket.io-client';
+import type { SessionReport } from './support-session';
 
 export interface TintaCommand {
+  commandId?: string; // sent back with the result, so Core knows what it answers
   entityType: string;
   haEntityId: string;
   action: string;
@@ -8,6 +10,7 @@ export interface TintaCommand {
 }
 
 export interface GoldenTemplate {
+  commandId?: string;
   slug: string;
   name: string;
   automation: Record<string, any>;
@@ -30,16 +33,23 @@ export interface DiagnosticsReport {
 type CommandHandler = (cmd: TintaCommand) => Promise<void>;
 type TemplateHandler = (template: GoldenTemplate) => Promise<void>;
 type DiagnosticsProvider = () => DiagnosticsReport;
-type SupportAccessHandler = (
-  enabled: boolean,
-  password?: string,
-  grantedAt?: string,
-  accessLogId?: string,
-  expiresAt?: string,
-) => Promise<void>;
+export interface SupportAccessMessage {
+  enabled: boolean;
+  password?: string;
+  grantedAt?: string;
+  accessLogId?: string;
+  expiresAt?: string;
+}
+type SupportAccessHandler = (message: SupportAccessMessage) => Promise<void>;
 type SupportConnectedHandler = (accessedByName: string, expiresAt?: string) => Promise<void>;
 type SelfUpdateHandler = (targetVersion: string) => Promise<void>;
 type RegisteredHandler = (tunnelToken: string | null) => void;
+
+const REGISTER_TIMEOUT_MS = 30_000;
+// Core closed the connection on purpose (token revoked or replaced, client
+// unknown). socket.io does not come back from that by itself; ask again at a
+// calm pace, the reason may be gone (new token, Core restarted).
+const REFUSED_RETRY_MS = 60_000;
 
 export class TintaCoreSocket {
   private socket!: Socket;
@@ -51,13 +61,16 @@ export class TintaCoreSocket {
   private selfUpdateHandler: SelfUpdateHandler | null = null;
   private registeredHandler: RegisteredHandler | null = null;
   private heartbeatInterval: NodeJS.Timeout | null = null;
+  private retryTimer: NodeJS.Timeout | null = null;
+  private registered = false;
+  private stopped = false;
 
   constructor(
     private readonly coreWsUrl: string,
     private readonly clientId: string,
     private readonly agentToken: string,
     private readonly agentVersion: string,
-    private readonly haVersion: string,
+    private readonly haVersion: () => string,
   ) {}
 
   connect() {
@@ -73,27 +86,17 @@ export class TintaCoreSocket {
 
     this.socket.on('connect', () => {
       log('Connected');
-      this.socket.emit(
-        'register',
-        {
-          clientId: this.clientId,
-          jwt: this.agentToken,
-          agentVersion: this.agentVersion,
-          haVersion: this.haVersion,
-        },
-        (ack: { success: boolean; tunnelToken?: string | null } | undefined) => {
-          if (ack?.success && this.registeredHandler) {
-            this.registeredHandler(ack.tunnelToken ?? null);
-          }
-        },
-      );
+      this.register();
       this.startHeartbeat();
-      if (this.connectHandler) this.connectHandler();
     });
 
     this.socket.on('disconnect', (reason: string) => {
       log('Disconnected:', reason);
+      this.registered = false;
       this.stopHeartbeat();
+      if (reason === 'io server disconnect' && !this.stopped) {
+        this.retryTimer = setTimeout(() => this.socket.connect(), REFUSED_RETRY_MS);
+      }
     });
 
     this.socket.on('connect_error', (err: Error) => {
@@ -102,26 +105,14 @@ export class TintaCoreSocket {
 
     this.socket.on('command', async (cmd: TintaCommand) => {
       log(`Command: ${cmd.entityType}.${cmd.action} → ${cmd.haEntityId}`);
-      if (this.commandHandler) {
-        try {
-          await this.commandHandler(cmd);
-          this.socket.emit('result', { success: true, haEntityId: cmd.haEntityId });
-        } catch (err: any) {
-          this.socket.emit('result', { success: false, error: err.message });
-        }
-      }
+      const result = await attempt(() => this.commandHandler?.(cmd));
+      this.socket.emit('result', { commandId: cmd.commandId, ...result });
     });
 
     this.socket.on('apply_template', async (template: GoldenTemplate) => {
       log('Apply template:', template.slug);
-      if (this.templateHandler) {
-        try {
-          await this.templateHandler(template);
-          this.socket.emit('template_result', { success: true, slug: template.slug });
-        } catch (err: any) {
-          this.socket.emit('template_result', { success: false, slug: template.slug, error: err.message });
-        }
-      }
+      const result = await attempt(() => this.templateHandler?.(template));
+      this.socket.emit('template_result', { commandId: template.commandId, slug: template.slug, ...result });
     });
 
     // Remote diagnostics request from Core
@@ -135,11 +126,10 @@ export class TintaCoreSocket {
     });
 
     // Support access toggle from Tinta Core
-    this.socket.on('set_support_access', async (payload: { enabled: boolean; password?: string; grantedAt?: string; accessLogId?: string; expiresAt?: string }) => {
-      const { enabled, password, grantedAt, accessLogId, expiresAt } = payload;
-      log(`Support access: ${enabled ? 'ENABLE' : 'DISABLE'}`);
-      if (this.supportAccessHandler) {
-        try { await this.supportAccessHandler(enabled, password, grantedAt, accessLogId, expiresAt); }
+    this.socket.on('set_support_access', async (message: SupportAccessMessage) => {
+      log(`Support access: ${message?.enabled ? 'ENABLE' : 'DISABLE'}`);
+      if (message && this.supportAccessHandler) {
+        try { await this.supportAccessHandler(message); }
         catch (e: any) { log('Support access handler error:', e.message); }
       }
     });
@@ -162,45 +152,62 @@ export class TintaCoreSocket {
         catch (e: any) { log('Self-update handler error:', e.message); }
       }
     });
+  }
 
-    // Remote log request: return last N lines of stdout (if available)
-    this.socket.on('logs_request', ({ lines = 50 }: { lines?: number }) => {
-      log(`Log upload requested (${lines} lines)`);
-      this.socket.emit('logs_report', {
+  // Core accepts nothing before this is answered. No answer: start over.
+  private register() {
+    const socket = this.socket;
+    socket.timeout(REGISTER_TIMEOUT_MS).emit(
+      'register',
+      {
         clientId: this.clientId,
-        message: 'Log streaming not yet implemented — check PM2 logs on host',
-        timestamp: new Date().toISOString(),
-      });
-    });
+        jwt: this.agentToken,
+        agentVersion: this.agentVersion,
+        haVersion: this.haVersion(),
+      },
+      (err: Error | null, ack?: { success?: boolean; error?: string; tunnelToken?: string | null }) => {
+        if (err) {
+          if (!socket.connected) return; // dropped meanwhile, reconnecting anyway
+          log('No answer to the registration — reconnecting');
+          socket.disconnect().connect();
+          return;
+        }
+        if (!ack?.success) {
+          log('Registration refused:', ack?.error ?? 'unknown reason');
+          return;
+        }
+        this.registered = true;
+        this.registeredHandler?.(ack.tunnelToken ?? null);
+      },
+    );
   }
 
   onCommand(handler: CommandHandler) { this.commandHandler = handler; }
   onApplyTemplate(handler: TemplateHandler) { this.templateHandler = handler; }
   onDiagnostics(provider: DiagnosticsProvider) { this.diagnosticsProvider = provider; }
-  private connectHandler?: () => void;
-  onConnected(handler: () => void) { this.connectHandler = handler; }
-
   onSupportAccess(handler: SupportAccessHandler) { this.supportAccessHandler = handler; }
   onSupportConnected(handler: SupportConnectedHandler) { this.supportConnectedHandler = handler; }
   onSelfUpdate(handler: SelfUpdateHandler) { this.selfUpdateHandler = handler; }
   onRegistered(handler: RegisteredHandler) { this.registeredHandler = handler; }
 
-  sendActivityLog(accessLogId: string, entries: string[]) {
-    if (this.socket?.connected) {
-      this.socket.emit('activity_log', { clientId: this.clientId, accessLogId, entries });
+  // What happened in a support session that has ended: the number of changes
+  // (not what they were) and the findings of the security audit. False if
+  // Core isn't connected — keep it and send it later.
+  sendSessionReport({ accessLogId, activityCount, anomalies }: SessionReport): boolean {
+    if (!this.isRegistered()) return false;
+    if (activityCount !== null) {
+      this.socket.emit('activity_log', { clientId: this.clientId, accessLogId, count: activityCount });
     }
-  }
-
-  sendSecurityAlert(accessLogId: string, anomalies: Record<string, unknown>[]) {
-    if (this.socket?.connected) {
+    if (anomalies.length) {
       this.socket.emit('security_alert', { clientId: this.clientId, accessLogId, anomalies });
     }
+    return true;
   }
 
-  sendAccessToggle(enabled: boolean) {
-    if (this.socket?.connected) {
-      this.socket.emit('access_toggle', { enabled });
-    }
+  sendAccessToggle(enabled: boolean): boolean {
+    if (!this.isRegistered()) return false;
+    this.socket.emit('access_toggle', { enabled });
+    return true;
   }
 
   sendMetrics(metrics: {
@@ -212,22 +219,17 @@ export class TintaCoreSocket {
     automationCount: number;
     uptimeSeconds: number;
   }) {
-    if (this.socket?.connected) {
-      this.socket.emit('metrics', metrics);
-    }
+    if (this.isRegistered()) this.socket.emit('metrics', metrics);
   }
 
   isConnected() { return this.socket?.connected ?? false; }
+  isRegistered() { return this.registered && this.isConnected(); }
 
   private startHeartbeat() {
     this.stopHeartbeat();
     this.heartbeatInterval = setInterval(() => {
-      if (this.socket?.connected) {
-        this.socket.emit('heartbeat', {
-          clientId: this.clientId,
-          ts: Date.now(),
-        });
-      }
+      if (!this.isRegistered()) return;
+      this.socket.emit('heartbeat', { clientId: this.clientId, ts: Date.now() });
     }, 30_000);
   }
 
@@ -239,8 +241,22 @@ export class TintaCoreSocket {
   }
 
   disconnect() {
+    this.stopped = true;
+    if (this.retryTimer) clearTimeout(this.retryTimer);
     this.stopHeartbeat();
     this.socket?.disconnect();
+  }
+}
+
+async function attempt(
+  fn: () => Promise<void> | undefined,
+): Promise<{ success: boolean; error?: string }> {
+  try {
+    await fn();
+    return { success: true };
+  } catch (err: any) {
+    log('Failed:', err.message);
+    return { success: false, error: String(err.message).slice(0, 200) };
   }
 }
 

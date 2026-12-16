@@ -1,0 +1,183 @@
+[
+  {
+    "slug": "lighting-motion-hall",
+    "name": "Авто-свет в коридоре",
+    "automation": {
+      "alias": "Tinta: Авто-свет в коридоре",
+      "mode": "restart",
+      "trigger": [
+        {
+          "platform": "state",
+          "entity_id": "binary_sensor.motion_hall",
+          "to": "on"
+        }
+      ],
+      "action": [
+        {
+          "service": "light.turn_on",
+          "target": {
+            "area_id": "hall"
+          },
+          "data": {
+            "brightness_pct": 80
+          }
+        },
+        {
+          "delay": {
+            "minutes": 3
+          }
+        },
+        {
+          "service": "light.turn_off",
+          "target": {
+            "area_id": "hall"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "slug": "climate-schedule",
+    "name": "Расписание климата",
+    "automation": {
+      "alias": "Tinta: Расписание климата",
+      "mode": "single",
+      "trigger": [
+        {
+          "platform": "time",
+          "at": "07:00:00"
+        },
+        {
+          "platform": "time",
+          "at": "22:00:00"
+        }
+      ],
+      "action": [
+        {
+          "choose": [
+            {
+              "conditions": [
+                {
+                  "condition": "time",
+                  "after": "07:00:00",
+                  "before": "22:00:00"
+                }
+              ],
+              "sequence": [
+                {
+                  "service": "climate.set_temperature",
+                  "target": {
+                    "entity_id": "climate.living_room"
+                  },
+                  "data": {
+                    "temperature": 21
+                  }
+                }
+              ]
+            }
+          ],
+          "default": [
+            {
+              "service": "climate.set_temperature",
+              "target": {
+                "entity_id": "climate.living_room"
+              },
+              "data": {
+                "temperature": 18
+              }
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "slug": "security-away-mode",
+    "name": "Режим отсутствия",
+    "automation": {
+      "alias": "Tinta: Режим отсутствия",
+      "mode": "single",
+      "trigger": [
+        {
+          "platform": "state",
+          "entity_id": "group.all_persons",
+          "to": "not_home"
+        }
+      ],
+      "action": [
+        {
+          "service": "alarm_control_panel.alarm_arm_away",
+          "target": {
+            "entity_id": "alarm_control_panel.home"
+          }
+        },
+        {
+          "service": "light.turn_off",
+          "target": {
+            "entity_id": "all"
+          }
+        },
+        {
+          "service": "cover.close_cover",
+          "target": {
+            "entity_id": "all"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "slug": "security-arrive-home",
+    "name": "Возвращение домой",
+    "automation": {
+      "alias": "Tinta: Возвращение домой",
+      "mode": "single",
+      "trigger": [
+        {
+          "platform": "state",
+          "entity_id": "group.all_persons",
+          "to": "home"
+        }
+      ],
+      "action": [
+        {
+          "service": "alarm_control_panel.alarm_disarm",
+          "target": {
+            "entity_id": "alarm_control_panel.home"
+          }
+        },
+        {
+          "service": "light.turn_on",
+          "target": {
+            "area_id": "hall"
+          },
+          "data": {
+            "brightness_pct": 60
+          }
+        }
+      ]
+    }
+  },
+  {
+    "slug": "energy-standby-off",
+    "name": "Выкл. устройств в режиме ожидания",
+    "automation": {
+      "alias": "Tinta: Standby off ночью",
+      "mode": "single",
+      "trigger": [
+        {
+          "platform": "time",
+          "at": "00:30:00"
+        }
+      ],
+      "action": [
+        {
+          "service": "switch.turn_off",
+          "target": {
+            "device_class": "outlet"
+          }
+        }
+      ]
+    }
+  }
+]

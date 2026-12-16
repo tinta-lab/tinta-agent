@@ -9,7 +9,8 @@ const AVATAR_HA_URL    = '/local/tinta_support.png';
 
 const log = (m: string) => console.log(`[HA Support User] ${m}`);
 
-function copyAvatar(): void {
+// Once at startup: the picture of the person entity.
+export function copyAvatar(): void {
   try {
     if (!fs.existsSync(AVATAR_SRC)) return;
     fs.mkdirSync('/config/www', { recursive: true });
@@ -27,11 +28,10 @@ async function findSupportUsers(haClient: HAWebSocketClient): Promise<any[]> {
   return users.filter(u => u.name === SUPPORT_NAME && !u.system_generated);
 }
 
+// Throws when Home Assistant can't be asked: "not there" and "don't know" are
+// different answers for whoever wants the account gone.
 export async function getSupportUserId(haClient: HAWebSocketClient): Promise<string | null> {
-  try {
-    const users = await findSupportUsers(haClient);
-    return users[0]?.id ?? null;
-  } catch { return null; }
+  return (await findSupportUsers(haClient))[0]?.id ?? null;
 }
 
 async function ensurePersonLinked(haClient: HAWebSocketClient, userId: string): Promise<void> {
@@ -65,82 +65,61 @@ async function ensurePersonLinked(haClient: HAWebSocketClient, userId: string): 
   }
 }
 
-// Called at agent startup — just copy avatar; user lifecycle is managed per access cycle
-export async function ensureSupportUser(
-  haClient: HAWebSocketClient,
-): Promise<void> {
-  copyAvatar();
-  log('Ready ✓');
+// `config/auth/delete` removes the User but does NOT free the
+// username/password credential in the homeassistant auth provider's own
+// storage: creating it again would fail with "username_already_exists".
+async function freeUsername(haClient: HAWebSocketClient): Promise<void> {
+  try {
+    await haClient.sendCommand({
+      type: 'config/auth_provider/homeassistant/delete',
+      username: SUPPORT_USERNAME,
+    });
+  } catch { /* no such credential — nothing to clean up */ }
 }
 
-// Called when client opens or closes support access
-export async function setSupportUserActive(
-  haClient: HAWebSocketClient,
-  enabled: boolean,
-  password?: string,
-): Promise<void> {
-  try {
-    if (enabled && password) {
-      // Delete existing user(s) first (clean slate — avoids stale credentials
-      // and any duplicates left over from earlier failed cycles)
-      const existing = await findSupportUsers(haClient);
-      for (const u of existing) {
-        await haClient.sendCommand({ type: 'config/auth/delete', user_id: u.id });
-      }
-      if (existing.length) log(`Old user(s) deleted (${existing.length}) ✓`);
-
-      // `config/auth/delete` removes the User but does NOT free the
-      // username/password credential in the homeassistant auth provider's own
-      // storage — reproduced live: after deleting the user above, re-creating
-      // the credential still failed with "username_already_exists" because
-      // the old credential record was left orphaned. Free the username
-      // explicitly before recreating it; harmless (and expected to throw,
-      // hence the catch) when no such credential exists yet.
-      try {
-        await haClient.sendCommand({
-          type: 'config/auth_provider/homeassistant/delete',
-          username: SUPPORT_USERNAME,
-        });
-        log('Orphaned credential cleared ✓');
-      } catch { /* no existing credential for this username — nothing to clean up */ }
-
-      // Create fresh user. Deliberately system-admin, not system-users: support
-      // needs to actually fix things (edit automations/integrations, restart
-      // add-ons), not just view dashboards. Tradeoff accepted by the client
-      // owner — the account is short-lived (deleted on revoke/TTL expiry) and
-      // every session is logged in AccessLog with a fresh password each time.
-      const result = await haClient.sendCommand<{ user: { id: string } }>({
-        type: 'config/auth/create',
-        name: SUPPORT_NAME,
-        group_ids: ['system-admin'],
-      });
-      const userId = result.user.id;
-
-      // Link username + access-specific password
-      await haClient.sendCommand({
-        type: 'config/auth_provider/homeassistant/create',
-        user_id: userId,
-        username: SUPPORT_USERNAME,
-        password,
-      });
-
-      // Ensure person entity exists and is linked to new user
-      await ensurePersonLinked(haClient, userId);
-
-      log(`"${SUPPORT_NAME}" ACTIVATED with fresh credentials ✓`);
-    } else {
-      // Delete user(s) entirely — immediately invalidates all active sessions
-      const users = await findSupportUsers(haClient);
-      if (users.length) {
-        for (const u of users) {
-          await haClient.sendCommand({ type: 'config/auth/delete', user_id: u.id });
-        }
-        log(`"${SUPPORT_NAME}" DELETED (${users.length}) — all sessions invalidated ✓`);
-      } else {
-        log(`"${SUPPORT_NAME}" not found — nothing to revoke`);
-      }
-    }
-  } catch (err: any) {
-    log(`Warning: ${err.message}`);
+// Deletes every Tinta Support user, which ends all their sessions at once.
+// Resolves only when Home Assistant confirms that none is left; otherwise it
+// throws, and the caller tries again (support-session.ts).
+export async function removeSupportUsers(haClient: HAWebSocketClient): Promise<number> {
+  const users = await findSupportUsers(haClient);
+  for (const u of users) {
+    await haClient.sendCommand({ type: 'config/auth/delete', user_id: u.id });
   }
+  if (!users.length) return 0;
+  await freeUsername(haClient);
+  if ((await findSupportUsers(haClient)).length) {
+    throw new Error(`"${SUPPORT_NAME}" is still there after deleting it`);
+  }
+  log(`"${SUPPORT_NAME}" DELETED (${users.length}) — all sessions invalidated ✓`);
+  return users.length;
+}
+
+// A fresh user for one session; throws if it could not be set up completely.
+//
+// Deliberately system-admin, not system-users: support needs to actually fix
+// things (edit automations/integrations, restart add-ons), not just view
+// dashboards. Tradeoff accepted by the client owner — the account is
+// short-lived (deleted on revoke/TTL expiry) and every session is logged in
+// AccessLog with a fresh password each time.
+export async function createSupportUser(
+  haClient: HAWebSocketClient,
+  password: string,
+): Promise<string> {
+  await removeSupportUsers(haClient);
+  await freeUsername(haClient);
+  const result = await haClient.sendCommand<{ user: { id: string } }>({
+    type: 'config/auth/create',
+    name: SUPPORT_NAME,
+    group_ids: ['system-admin'],
+  });
+  const userId = result.user.id;
+  await haClient.sendCommand({
+    type: 'config/auth_provider/homeassistant/create',
+    user_id: userId,
+    username: SUPPORT_USERNAME,
+    password,
+  });
+  await ensurePersonLinked(haClient, userId);
+  log(`"${SUPPORT_NAME}" ACTIVATED with fresh credentials ✓`);
+  return userId;
 }

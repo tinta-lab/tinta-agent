@@ -52,7 +52,7 @@ FROM --platform=linux/arm/v7 ghcr.io/home-assistant/armv7-base:${BASE_TAG}   AS 
 ARG TARGETARCH
 FROM base-${TARGETARCH} AS base
 
-# Install Node.js 20 + npm
+# Node.js 22 (the version Alpine 3.21 ships) + npm
 RUN apk add --no-cache nodejs npm wget ca-certificates
 
 # Security fixes on top of the frozen 3.21 bases (see BASE_TAG above), found

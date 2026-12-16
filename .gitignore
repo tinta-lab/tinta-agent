@@ -5,4 +5,3 @@ dist/
 *.log
 agent.env
 agent.env.bak
-clients/*.env

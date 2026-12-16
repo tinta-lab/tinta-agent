@@ -1,5 +1,27 @@
 # Changelog
 
+## 2026.12.0
+**Support access**
+- Access now always ends. If Home Assistant or the agent was restarting at the moment it was closed, the "Tinta Support" user could stay behind; the agent now remembers the open session and keeps trying until Home Assistant confirms that the user is gone.
+- Turning off the "Tinta Support Access" switch takes effect immediately, even without a connection to Tinta Lab, and is final for that session.
+- After a restart of Home Assistant the switch can no longer open access by itself.
+- The check for new administrators covers the whole session. After a reconnect it used to start over and could miss one.
+- If Tinta Lab can't be reached when you turn the switch on, a message in Home Assistant says so.
+
+**Privacy**
+- Only the number of changes made by support is sent to Tinta Lab, no longer which devices were changed.
+
+**Automations**
+- Automations from Tinta Lab are really created now (earlier versions called a service Home Assistant doesn't have). They start switched off, can be edited like your own, and are never overwritten.
+
+**Connection**
+- A lost connection to Home Assistant no longer leaves the agent waiting forever; everything resumes after a restart or update of Home Assistant.
+- After being refused by Tinta Lab the agent asks again every minute instead of staying offline until it is restarted.
+- Commands from Tinta Lab are answered with their actual result.
+
+**Under the hood**
+- Every change is tested against the current Home Assistant release. Updated dependencies (security fixes in ws).
+
 ## 2026.11.0
 - Privacy: the agent no longer sends device names or states to Tinta Core. Until now it forwarded the state of lights, switches, covers, climate and alarm panels (`state_update`) on every change and every 5 minutes; Tinta Core discarded them, but the data still left the home. Only the support access toggle is forwarded now; the 5-minute metrics stay numbers only (CPU, memory, disk, uptime, number of devices and automations).
 

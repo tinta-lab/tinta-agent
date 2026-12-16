@@ -7,7 +7,9 @@ before changing the pipeline.
 ## Pipeline
 
 ```
-push main            → CI (tsc + unit tests) + build.yml → GHCR :dev
+push main            → CI (tsc, unit tests, and the image against a real
+                        Home Assistant: tinta_agent/integration/) +
+                        build.yml → GHCR :dev
                         Never touched by production Hubs.
 
 every build.yml run   build (multiarch, pushed by digest only — untagged)

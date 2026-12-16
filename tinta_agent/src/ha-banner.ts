@@ -22,6 +22,12 @@ const TEXT = {
     ru: () => 'Доступ Tinta Support открыт. Остановить можно переключателем «Tinta Support Access».',
     it: () => "L'accesso Tinta Support è aperto. Disattivalo con l'interruttore “Tinta Support Access”.",
   },
+  unreachable: {
+    de: () => 'Tinta Lab ist gerade nicht erreichbar. Der Support-Zugang wurde nicht geöffnet. Bitte versuchen Sie es später noch einmal.',
+    en: () => 'Tinta Lab can’t be reached right now. Support access has not been opened. Please try again later.',
+    ru: () => 'Сейчас нет связи с Tinta Lab. Доступ для поддержки не открыт. Попробуйте позже.',
+    it: () => "Al momento Tinta Lab non è raggiungibile. L'accesso per l'assistenza non è stato aperto. Riprova più tardi.",
+  },
   connectedUntil: {
     de: (n: string, t: string) => `Tinta Support ist bis ${t} aktiv. Zugriff hat ${n}. Beenden mit dem Schalter „Tinta Support Access“.`,
     en: (n: string, t: string) => `Tinta Support is active until ${t}. ${n} has access. Turn it off with the “Tinta Support Access” switch.`,
@@ -64,6 +70,11 @@ export async function showConnectedBanner(
     ? TEXT.connectedUntil[lang](accessedByName, until)
     : TEXT.connected[lang](accessedByName);
   await createOrUpdate(haClient, message);
+}
+
+// The client used the switch while there is no connection to Tinta Lab.
+export async function showUnreachableBanner(haClient: HAWebSocketClient): Promise<void> {
+  await createOrUpdate(haClient, TEXT.unreachable[pickLang(await getHaLanguage(haClient))]());
 }
 
 export async function dismissBanner(haClient: HAWebSocketClient): Promise<void> {

@@ -37,14 +37,9 @@ export interface HAConfiguratorOptions {
   supervisorProxy?: boolean;
 }
 
-// HAWebSocketClient.sendCommand() has no timeout of its own, and a
-// disconnect mid-flight never rejects an in-flight command (websocket-ha.ts
-// only flips `connected = false` and schedules a reconnect — it doesn't
-// walk pendingMap). Without this, a WS drop between any two of the three
-// sendCommand() calls below would hang this function — and therefore
-// configureHAForTunnel(), which agent.ts's main() awaits before subscribing
-// to HA events — forever. external_url is a best-effort improvement, not
-// an enrollment precondition, so it must fail fast, not hang the Agent.
+// Shorter than the client's own request timeout: main() waits for this before
+// going on, and external_url is a best-effort improvement, not a
+// precondition — so it must fail fast.
 const HA_WS_COMMAND_TIMEOUT_MS = 10_000;
 
 function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
