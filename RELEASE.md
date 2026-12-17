@@ -98,7 +98,10 @@ with the code while only `v2026.10.0-beta` had been built. So:
 1. Code + package.json/agent.ts version + CHANGELOG → main, tag the beta.
 2. Verify the beta image.
 3. Tag `X.Y.Z` (stable) and wait for build.yml to finish.
-4. Only then bump `config.yaml` `version:` to `X.Y.Z` on main.
+4. Only then bump `config.yaml` `version:` to `X.Y.Z` on main. From that
+   moment every hub is offered the update, and a hub with **Auto update**
+   switched on (add-on page, Info tab) installs it by itself. For a
+   one-hub-at-a-time rollout have it switched off on all others first.
 5. Only after a real hub ran it, raise the backend's
    `AGENT_LATEST_STABLE_VERSION` (that one pushes updates remotely).
 
