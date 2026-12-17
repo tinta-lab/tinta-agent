@@ -78,7 +78,7 @@ let cachedHaLanguage: string | undefined;
 export async function getHaLanguage(haClient: HAWebSocketClient): Promise<string> {
   if (cachedHaLanguage === undefined && haClient.isConnected()) {
     try {
-      // sendCommand has no timeout of its own (see ha-configurator.ts)
+      // Only decides the language of a notice: don't wait for the full timeout.
       const cfg = await Promise.race([
         haClient.sendCommand<{ language?: string }>({ type: 'get_config' }),
         new Promise<never>((_, reject) => setTimeout(() => reject(new Error('timeout')), 5_000)),

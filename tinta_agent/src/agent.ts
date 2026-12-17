@@ -4,21 +4,24 @@ import * as fs from 'fs';
 import { HAWebSocketClient } from './websocket-ha';
 import { TintaCoreSocket } from './websocket-core';
 import { buildHACommand } from './entities';
-import { configureHAForTunnel } from './ha-configurator';
-import { ensureSupportUser, setSupportUserActive, getSupportUserId } from './ha-support-user';
-import { fetchSupportActivityLog } from './ha-activity-log';
-import { snapshotAuthState, diffAuthState, remediateAuthAnomalies, AuthSnapshot } from './ha-security-audit';
-import { ensureAccessToggleEntity, setAccessToggle, ACCESS_TOGGLE_ENTITY } from './ha-access-toggle';
-import { showAccessOpenBanner, showConnectedBanner, dismissBanner } from './ha-banner';
+import { configureHAForTunnel, removeOwnHttpBlock } from './ha-configurator';
+import { RemoteAccess, type HaAddress } from './ha-remote-access';
+import { copyAvatar } from './ha-support-user';
+import { countSupportActivity } from './ha-activity-log';
+import { haRequest, type HaHttpConfig } from './ha-http';
+import { applyTemplate } from './ha-templates';
+import { ensureAccessToggleEntity, ACCESS_TOGGLE_ENTITY } from './ha-access-toggle';
+import { showConnectedBanner } from './ha-banner';
 import { ensureTunnelRunning, stopTunnel } from './cloudflared-tunnel';
-import { createSupportExpiryTimer } from './support-expiry-timer';
+import { SupportSession } from './support-session';
 import { enrollWithRetry, normalizeInstallToken, type Credentials } from './enrollment';
 import { createSetupNotifier, installPageUrl } from './setup-notice';
 import { isSelfUpdateAllowed } from './self-update-guard';
 
-const AGENT_VERSION    = '2026.11.0';
+const AGENT_VERSION    = '2026.12.0';
 const CORE_WS          = process.env.TINTA_CORE_WS ?? 'wss://api.tinta-lab.de/tinta/ws';
 const CREDENTIALS_PATH = '/data/tinta_credentials.json';
+const SESSION_PATH     = '/data/tinta_support_session.json';
 
 // When HA_HOST=homeassistant the agent is running as a HA Supervisor addon.
 // In that case all HA traffic must go through the supervisor proxy (supervisor:80).
@@ -52,7 +55,7 @@ async function loadOrEnroll(notifier: ReturnType<typeof createSetupNotifier>): P
   if (installToken) {
     const coreBase = CORE_WS.replace('wss://', 'https://').replace('ws://', 'http://').replace('/tinta/ws', '');
     const installUrl = installPageUrl(coreBase, installToken);
-    const creds = await enrollWithRetry(coreBase, installToken, {
+    const enrolled = await enrollWithRetry(coreBase, installToken, {
       fetchFn: fetch,
       sleepFn: sleep,
       log: (msg) => console.log(msg),
@@ -62,6 +65,7 @@ async function loadOrEnroll(notifier: ReturnType<typeof createSetupNotifier>): P
         void notifier.show(status, status.kind === 'waiting_consent' ? installUrl : null);
       },
     });
+    const creds: Credentials = { ...enrolled, managesNetwork: true };
     await notifier.clear();
     try { fs.writeFileSync(CREDENTIALS_PATH, JSON.stringify(creds, null, 2)); }
     catch (e: any) { console.warn('[Tinta Agent] Could not persist credentials:', e.message); }
@@ -115,18 +119,6 @@ let haClient: HAWebSocketClient;
 let coreSocket: TintaCoreSocket;
 const startTime = Date.now();
 
-// Tracks the last toggle state we set programmatically to suppress echo events
-let toggleKnownState: 'on' | 'off' | null = null;
-
-// accessLogId → auth state snapshotted right after the support user was
-// created, so revoke can diff against it and catch anything else that
-// changed while a system-admin support session was active.
-const authBaselines = new Map<string, AuthSnapshot>();
-
-// Local TTL guard: auto-revokes support access if backend goes offline before
-// expiry. Constructed in main() once haClient exists — see createSupportExpiryTimer.
-let supportExpiry: ReturnType<typeof createSupportExpiryTimer>;
-
 // ── System metrics ────────────────────────────────────────────────────
 
 function getCpuPercent(): number {
@@ -161,36 +153,18 @@ function getUptimeSeconds(): number {
 
 // ── HA version via REST API ───────────────────────────────────────────
 
-async function getHAVersion(): Promise<string> {
-  return new Promise(resolve => {
-    const token = process.env.SUPERVISOR_TOKEN;
-    if (!token) { resolve('unknown'); return; }
-    const apiPath = SUPERVISOR_PROXY ? '/core/api/config' : '/api/config';
-    const req = http.get(
-      { host: HA_HOST, port: HA_PORT, path: apiPath, headers: { Authorization: `Bearer ${token}` } },
-      res => {
-        let body = '';
-        res.on('data', d => (body += d));
-        res.on('end', () => {
-          try { resolve(JSON.parse(body)?.version ?? 'unknown'); }
-          catch { resolve('unknown'); }
-        });
-      },
-    );
-    req.on('error', () => resolve('unknown'));
-  });
-}
+const HA_HTTP: HaHttpConfig = {
+  host: HA_HOST,
+  port: HA_PORT,
+  token: process.env.SUPERVISOR_TOKEN ?? '',
+  ssl: !SUPERVISOR_PROXY && process.env.HA_SSL === 'true',
+  supervisorProxy: SUPERVISOR_PROXY,
+};
 
-// ── HA automation create ──────────────────────────────────────────────
-
-async function applyAutomationToHA(automation: Record<string, any>): Promise<void> {
-  if (!haClient.isConnected()) throw new Error('HA not connected');
-  await haClient.callService('automation', 'create', {
-    alias: automation.alias ?? automation.name ?? 'Tinta Template',
-    trigger: automation.trigger,
-    action: automation.action,
-    mode: automation.mode ?? 'single',
-  });
+async function getHAVersion(): Promise<string | null> {
+  if (!HA_HTTP.token) return null;
+  try { return JSON.parse((await haRequest(HA_HTTP, 'GET', '/api/config')).body)?.version ?? null; }
+  catch { return null; }
 }
 
 // ── Main ──────────────────────────────────────────────────────────────
@@ -217,7 +191,7 @@ async function main() {
   const AGENT_TOKEN = creds.agentToken;
   const EXTERNAL_URL = creds.externalUrl || process.env.TINTA_EXTERNAL_URL || '';
 
-  const haVersion = await getHAVersion();
+  let haVersion = (await getHAVersion()) ?? 'unknown';
   log(`Starting v${AGENT_VERSION} | HA ${haVersion} | client ${CLIENT_ID}`);
 
   // Start the managed Cloudflare Tunnel immediately using whatever token we
@@ -226,60 +200,68 @@ async function main() {
   // what actually picks it up for agents enrolled before this existed.
   ensureTunnelRunning(creds.tunnelToken);
 
-  supportExpiry = createSupportExpiryTimer({
+  coreSocket = new TintaCoreSocket(CORE_WS, CLIENT_ID, AGENT_TOKEN, AGENT_VERSION, () => haVersion);
+  const support = new SupportSession({
     haClient,
-    getToggleKnownState: () => toggleKnownState,
-    setToggleKnownState: (state) => { toggleKnownState = state; },
+    file: SESSION_PATH,
+    countActivity: (userId, from) => countSupportActivity(HA_HTTP, userId, from),
+    sendReport: report => coreSocket.sendSessionReport(report),
+    sendToggle: enabled => coreSocket.sendAccessToggle(enabled),
+    log,
+  });
+  copyAvatar();
+
+  let haAddress: HaAddress | null = null;
+  const remoteAccess = new RemoteAccess({
+    haClient,
+    host: process.env.HA_HOST ?? 'homeassistant', // not the Supervisor proxy
+    onAddress: address => {
+      haAddress = address;
+      coreSocket.sendHaAddress(address);
+    },
+    onTrusted: () => removeOwnHttpBlock(),
     log,
   });
 
-  // Ensure tinta-support HA user exists and access toggle helper entity
-  if (haClient.isConnected()) {
-    await ensureSupportUser(haClient);
+  // The only Home Assistant event that concerns us is the client's switch for
+  // support access. Device names and states stay in the home (Tinta Lab
+  // Datenschutz).
+  haClient.onEvent(event => {
+    const next = event.data?.new_state;
+    if (next?.entity_id !== ACCESS_TOGGLE_ENTITY) return;
+    const before = event.data.old_state?.state;
+    const restored = !before || before === 'unavailable' || before === 'unknown';
+    support.switched(next.state, restored).catch(e => log(`Access switch: ${e.message}`));
+  });
+  await haClient.subscribeEvents('state_changed').catch(e => log(`Subscribe: ${e.message}`));
+  // Now and after every reconnect: Home Assistant may have been restarted or
+  // updated, and what Core or the clock asked for meanwhile is still to do.
+  haClient.onReady(async () => {
+    haVersion = (await getHAVersion()) ?? haVersion;
+    // These two can't wait until everything is loaded: access that has to be
+    // closed, and network settings Home Assistant undoes unless confirmed.
+    await support.haReady();
+    await configureHAForTunnel({
+      haHost: HA_HOST,
+      haPort: HA_PORT,
+      token: process.env.SUPERVISOR_TOKEN ?? '',
+      ssl: !SUPERVISOR_PROXY && process.env.HA_SSL === 'true',
+      externalUrl: EXTERNAL_URL,
+      supervisorProxy: SUPERVISOR_PROXY,
+      managesNetwork: creds.managesNetwork === true,
+      trustTunnel: () => remoteAccess.ensure(),
+    }, haClient);
+    await haClient.started();
     await ensureAccessToggleEntity(haClient);
-  }
-
-  // Auto-configure HA for Cloudflare tunnel on every startup
-  await configureHAForTunnel({
-    haHost: HA_HOST,
-    haPort: HA_PORT,
-    token: process.env.SUPERVISOR_TOKEN ?? '',
-    ssl: !SUPERVISOR_PROXY && process.env.HA_SSL === 'true',
-    externalUrl: EXTERNAL_URL,
-    supervisorProxy: SUPERVISOR_PROXY,
-  }, haClient);
-
-  // Subscribe to HA state changes
-  if (haClient.isConnected()) {
-    await haClient.subscribeEvents('state_changed');
-    haClient.onEvent(event => {
-      const newState = event.data?.new_state;
-      if (!newState) return;
-
-      // Detect client toggling Tinta Support Access in HA
-      if (newState.entity_id === ACCESS_TOGGLE_ENTITY) {
-        const incoming = newState.state as 'on' | 'off';
-        if (incoming !== toggleKnownState) {
-          toggleKnownState = incoming;
-          coreSocket?.sendAccessToggle(incoming === 'on');
-          log(`Access toggle → ${incoming} (sent to Core)`);
-        }
-        return;
-      }
-
-      // Nothing else is forwarded: device names and states stay in the home
-      // (Tinta Lab Datenschutz). Only the access toggle above leaves it.
-    });
-  }
-
-  // Connect to Tinta Core
-  coreSocket = new TintaCoreSocket(CORE_WS, CLIENT_ID, AGENT_TOKEN, AGENT_VERSION, haVersion);
+  });
 
   // Core hands back the current tunnel token on every successful register —
   // this is what makes the tunnel self-heal for agents enrolled before it
   // was auto-managed, and picks up a recreated tunnel automatically without
   // needing a fresh install link.
   coreSocket.onRegistered((tunnelToken) => {
+    support.coreReady();
+    if (haAddress) coreSocket.sendHaAddress(haAddress);
     ensureTunnelRunning(tunnelToken);
     if (tunnelToken && tunnelToken !== creds.tunnelToken) {
       creds.tunnelToken = tunnelToken;
@@ -288,30 +270,8 @@ async function main() {
     }
   });
 
-  // Sync toggle state after Core connection is established
-  coreSocket.onConnected(async () => {
-    if (!haClient.isConnected()) return;
-    try {
-      const states = await haClient.getStates();
-      const toggle = states.find((s: any) => s.entity_id === ACCESS_TOGGLE_ENTITY);
-      if (toggle) {
-        const state = toggle.state as 'on' | 'off';
-        toggleKnownState = state;
-        if (state === 'on') {
-          coreSocket.sendAccessToggle(true);
-          log(`Toggle sync: ON → sent to Core`);
-        } else {
-          log(`Toggle sync: OFF`);
-        }
-      }
-    } catch (e: any) {
-      log(`Toggle sync failed: ${e.message}`);
-    }
-  });
-
   // Remote command handler
   coreSocket.onCommand(async cmd => {
-    if (!haClient.isConnected()) throw new Error('HA not connected');
     const { domain, service, serviceData } = buildHACommand(cmd.haEntityId, cmd.action, cmd.data ?? {});
     await haClient.callService(domain, service, serviceData);
     log(`Executed: ${domain}.${service} on ${cmd.haEntityId}`);
@@ -319,85 +279,19 @@ async function main() {
 
   // Template apply handler
   coreSocket.onApplyTemplate(async template => {
-    await applyAutomationToHA(template.automation);
-    log(`Applied template: ${template.slug}`);
+    log(`Template ${template.slug}: ${await applyTemplate(haClient, HA_HTTP, template)}`);
   });
 
-  // Support access toggle handler
-  coreSocket.onSupportAccess(async (enabled, password, grantedAt, accessLogId, expiresAt) => {
-    log(`Support access event received: enabled=${enabled}, haConnected=${haClient.isConnected()}`);
-    if (!haClient.isConnected()) { log('HA not connected — skipping support access'); return; }
-    if (!enabled && grantedAt && accessLogId) {
-      // Fetch activity log BEFORE deleting the user (need user ID for filtering)
-      const supportUserId = await getSupportUserId(haClient);
-      if (supportUserId) {
-        const entries = await fetchSupportActivityLog({
-          host: HA_HOST,
-          port: HA_PORT,
-          token: process.env.SUPERVISOR_TOKEN ?? '',
-          supervisorProxy: SUPERVISOR_PROXY,
-          supportUserId,
-          from: grantedAt,
-        });
-        coreSocket.sendActivityLog(accessLogId, entries);
-        log(`Activity log: ${entries.length} entries sent`);
-      }
-
-      // Security audit — diff HA's auth state against the baseline taken
-      // when this session started, BEFORE the support user (and thus our
-      // only record of who was acting) is deleted below. Catches admin
-      // backdoors (new users, new logins) that would otherwise silently
-      // outlive the revoke.
-      const baseline = authBaselines.get(accessLogId);
-      if (baseline) {
-        try {
-          const after = await snapshotAuthState(haClient);
-          const anomalies = diffAuthState(baseline, after);
-          if (anomalies.length) {
-            log(`⚠ ${anomalies.length} auth anomaly(ies) detected — remediating & alerting Core`);
-            await remediateAuthAnomalies(haClient, anomalies);
-            coreSocket.sendSecurityAlert(accessLogId, anomalies);
-          } else {
-            log('Security audit: no anomalies');
-          }
-        } catch (e: any) {
-          log(`Security audit failed: ${e.message}`);
-        } finally {
-          authBaselines.delete(accessLogId);
-        }
-      }
-    }
-
-    await setSupportUserActive(haClient, enabled, password);
-
-    if (enabled) {
-      if (expiresAt) supportExpiry.schedule(expiresAt);
-      await showAccessOpenBanner(haClient, expiresAt);
-      // Baseline for the security audit above — taken AFTER setSupportUserActive
-      // so the freshly-created tinta-support user itself isn't flagged as an anomaly.
-      if (accessLogId) {
-        try {
-          authBaselines.set(accessLogId, await snapshotAuthState(haClient));
-        } catch (e: any) {
-          log(`Could not snapshot baseline auth state: ${e.message}`);
-        }
-      }
-    } else {
-      supportExpiry.clear();
-      await dismissBanner(haClient);
-    }
-
-    // Sync the HA input_boolean toggle to reflect current access state
-    const newToggleState = enabled ? 'on' : 'off';
-    if (toggleKnownState !== newToggleState) {
-      toggleKnownState = newToggleState;
-      await setAccessToggle(haClient, enabled);
-    }
-  });
+  // Support access: what Core says should be; support-session.ts makes it so.
+  coreSocket.onSupportAccess(({ enabled, password, accessLogId, grantedAt, expiresAt }) =>
+    enabled && password && accessLogId
+      ? support.open({ password, accessLogId, grantedAt, expiresAt })
+      : support.close(),
+  );
 
   // A specific support employee connected — name them in the banner
   coreSocket.onSupportConnected(async (accessedByName, expiresAt) => {
-    if (!haClient.isConnected()) return;
+    if (!support.isOpen()) return;
     await showConnectedBanner(haClient, accessedByName, expiresAt);
   });
 
@@ -460,22 +354,9 @@ async function main() {
 
       log(`Metrics: ${deviceCount} devices, ${automationCount} automations`);
     } catch (err: any) {
-      log('State sync error:', err.message);
+      log('Metrics:', err.message);
     }
   }, 5 * 60 * 1000);
-
-  // Self-heal: restart HA connection if it drops for >2 min
-  setInterval(async () => {
-    if (!haClient.isConnected()) {
-      log('HA disconnected — attempting reconnect');
-      try {
-        await haClient.connect();
-        await ensureAccessToggleEntity(haClient);
-        await haClient.subscribeEvents('state_changed');
-        log('HA reconnected');
-      } catch { /* will retry next tick */ }
-    }
-  }, 2 * 60 * 1000);
 }
 
 function log(...args: any[]) {

@@ -22,6 +22,29 @@ export interface AuthSnapshot {
   credentialIdsByUser: Map<string, Set<string>>;
 }
 
+// The baseline has to survive a restart of the agent (support-session.ts).
+export type PackedAuthSnapshot = {
+  adminUserIds: string[];
+  usernames: string[];
+  credentialIdsByUser: [string, string[]][];
+};
+
+export function packAuthSnapshot(s: AuthSnapshot): PackedAuthSnapshot {
+  return {
+    adminUserIds: [...s.adminUserIds],
+    usernames: [...s.usernames],
+    credentialIdsByUser: [...s.credentialIdsByUser].map(([id, c]) => [id, [...c]]),
+  };
+}
+
+export function unpackAuthSnapshot(p: PackedAuthSnapshot): AuthSnapshot {
+  return {
+    adminUserIds: new Set(p.adminUserIds),
+    usernames: new Set(p.usernames),
+    credentialIdsByUser: new Map(p.credentialIdsByUser.map(([id, c]) => [id, new Set(c)])),
+  };
+}
+
 export type AuthAnomaly =
   | { type: 'new_admin_user'; detail: string; userId: string }
   | { type: 'new_credential'; detail: string }

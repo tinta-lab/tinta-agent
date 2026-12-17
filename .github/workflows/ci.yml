@@ -5,25 +5,37 @@ on:
     branches: [main, 'fix/**', 'release/**']
   pull_request:
     branches: [main]
+  schedule:
+    - cron: '17 5 * * 1' # Home Assistant changes every month, without us
+
+permissions:
+  contents: read
 
 jobs:
   build-and-test:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: tinta_agent
 
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          node-version: '20'
+          persist-credentials: false
+
+      # Same major version as in the image (Alpine 3.21, see Dockerfile).
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
           cache: 'npm'
           cache-dependency-path: tinta_agent/package-lock.json
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Known vulnerabilities in what we ship
+        run: npm audit --omit=dev --audit-level=high
 
       - name: Type check
         run: npx tsc --noEmit
@@ -31,11 +43,41 @@ jobs:
       - name: Unit tests
         run: npm test
 
+  # The image as it ships, against the current Home Assistant: support user,
+  # security check, templates, restarts. See tinta_agent/integration/.
+  home-assistant:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: tinta_agent
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: tinta_agent/package-lock.json
+
+      - run: npm ci
+
+      - name: Build the agent image
+        run: docker build -t tinta-agent:it .
+
+      - name: Test with Home Assistant
+        run: npm run test:integration
+
   secret-scan:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 0
 
       # The gitleaks GitHub Action needs a paid license for organization

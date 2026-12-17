@@ -1,13 +1,14 @@
 {
   "name": "tinta-agent",
-  "version": "2026.11.0",
+  "version": "2026.12.0",
   "description": "Tinta Lab Home Assistant Agent",
   "main": "dist/agent.js",
   "scripts": {
     "build": "tsc",
     "start": "node dist/agent.js",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "test:integration": "vitest run --config vitest.integration.config.mts"
   },
   "dependencies": {
     "semver": "^7.8.5",
@@ -15,10 +16,11 @@
     "ws": "^8.18.0"
   },
   "devDependencies": {
-    "@types/node": "^20.0.0",
+    "@types/node": "^22.10.0",
     "@types/semver": "^7.8.0",
     "@types/ws": "^8.5.0",
+    "socket.io": "^4.8.1",
     "typescript": "^5.4.0",
-    "vitest": "^2.0.0"
+    "vitest": "^5.1.2"
   }
 }

@@ -35,16 +35,14 @@ export interface HAConfiguratorOptions {
   ssl: boolean;
   externalUrl: string;
   supervisorProxy?: boolean;
+  managesNetwork: boolean; // see Credentials
+  // Home Assistant from 2026.8 on (ha-remote-access.ts). False: it still
+  // reads configuration.yaml.
+  trustTunnel: () => Promise<boolean>;
 }
 
-// HAWebSocketClient.sendCommand() has no timeout of its own, and a
-// disconnect mid-flight never rejects an in-flight command (websocket-ha.ts
-// only flips `connected = false` and schedules a reconnect — it doesn't
-// walk pendingMap). Without this, a WS drop between any two of the three
-// sendCommand() calls below would hang this function — and therefore
-// configureHAForTunnel(), which agent.ts's main() awaits before subscribing
-// to HA events — forever. external_url is a best-effort improvement, not
-// an enrollment precondition, so it must fail fast, not hang the Agent.
+// Shorter than the client's own request timeout: external_url is a
+// best-effort improvement, not a precondition — so it must fail fast.
 const HA_WS_COMMAND_TIMEOUT_MS = 10_000;
 
 function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
@@ -131,6 +129,29 @@ export function addTrustedProxiesToHttpSection(content: string): string | null {
   return lines.join('\n');
 }
 
+const HTTP_BLOCK = [
+  '',
+  '# Tinta Agent — Cloudflare Tunnel proxy configuration',
+  'http:',
+  '  use_x_forwarded_for: true',
+  '  trusted_proxies:',
+  ...TRUSTED_PROXIES.map(ip => `    - ${ip}`),
+  '',
+].join('\n');
+
+// Home Assistant from 2026.8 on has taken it over and shows a repair notice
+// as long as it is there. Only exactly what we wrote; anything changed since
+// belongs to the household.
+export function removeOwnHttpBlock(configDir = process.env.HA_CONFIG_DIR ?? '/config'): void {
+  const file = path.join(configDir, 'configuration.yaml');
+  try {
+    const content = fs.readFileSync(file, 'utf8');
+    if (!content.includes(HTTP_BLOCK)) return;
+    fs.writeFileSync(file, content.replace(HTTP_BLOCK, ''), 'utf8');
+    console.log('[HA Configurator] Removed our http: section — Home Assistant keeps these settings itself now ✓');
+  } catch { /* not readable: nothing of ours to remove */ }
+}
+
 // Returns true if configuration needs a restart (was changed).
 function ensureHttpTrustedProxies(configDir: string): boolean {
   const log = (m: string) => console.log(`[HA Configurator] ${m}`);
@@ -185,17 +206,7 @@ function ensureHttpTrustedProxies(configDir: string): boolean {
   }
 
   // No http: section at all — append a complete one.
-  const httpBlock = [
-    '',
-    '# Tinta Agent — Cloudflare Tunnel proxy configuration',
-    'http:',
-    '  use_x_forwarded_for: true',
-    '  trusted_proxies:',
-    ...TRUSTED_PROXIES.map(ip => `    - ${ip}`),
-    '',
-  ].join('\n');
-
-  fs.appendFileSync(configFile, httpBlock, 'utf8');
+  fs.appendFileSync(configFile, HTTP_BLOCK, 'utf8');
   log('Appended http.trusted_proxies to configuration.yaml ✓');
   return true;
 }
@@ -227,9 +238,8 @@ export async function configureHAForTunnel(
   }
 
   // external_url — best-effort; don't abort trusted_proxies setup if this
-  // fails, or if the HA WebSocket itself isn't up (it retries on its own
-  // 5s reconnect loop — see websocket-ha.ts — so this just runs again on
-  // the Agent's next restart/reconnect rather than blocking startup here).
+  // fails, or if the HA WebSocket itself isn't up: this runs again after
+  // every reconnect (agent.ts).
   if (!haClient?.isConnected()) {
     log('HA WebSocket not connected — skipping external_url configuration');
   } else {
@@ -240,8 +250,14 @@ export async function configureHAForTunnel(
     }
   }
 
+  if (!opts.managesNetwork) {
+    log('Installed before 2026.12.0 — network settings are left as they are');
+    return;
+  }
+
   // trusted_proxies — runs independently of external_url result
   try {
+    if (await opts.trustTunnel()) return;
     const configDir = process.env.HA_CONFIG_DIR ?? '/config';
     const needsRestart = ensureHttpTrustedProxies(configDir);
 
@@ -253,6 +269,6 @@ export async function configureHAForTunnel(
       log('⚠ Restart HA Core manually to apply trusted_proxies');
     }
   } catch (err: any) {
-    console.warn(`[HA Configurator] trusted_proxies setup failed: ${err.message}`);
+    console.warn(`[HA Configurator] access through the tunnel: ${err.message}`);
   }
 }
