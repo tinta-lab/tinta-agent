@@ -55,7 +55,7 @@ async function loadOrEnroll(notifier: ReturnType<typeof createSetupNotifier>): P
   if (installToken) {
     const coreBase = CORE_WS.replace('wss://', 'https://').replace('ws://', 'http://').replace('/tinta/ws', '');
     const installUrl = installPageUrl(coreBase, installToken);
-    const creds = await enrollWithRetry(coreBase, installToken, {
+    const enrolled = await enrollWithRetry(coreBase, installToken, {
       fetchFn: fetch,
       sleepFn: sleep,
       log: (msg) => console.log(msg),
@@ -65,6 +65,7 @@ async function loadOrEnroll(notifier: ReturnType<typeof createSetupNotifier>): P
         void notifier.show(status, status.kind === 'waiting_consent' ? installUrl : null);
       },
     });
+    const creds: Credentials = { ...enrolled, managesNetwork: true };
     await notifier.clear();
     try { fs.writeFileSync(CREDENTIALS_PATH, JSON.stringify(creds, null, 2)); }
     catch (e: any) { console.warn('[Tinta Agent] Could not persist credentials:', e.message); }
@@ -247,6 +248,7 @@ async function main() {
       ssl: !SUPERVISOR_PROXY && process.env.HA_SSL === 'true',
       externalUrl: EXTERNAL_URL,
       supervisorProxy: SUPERVISOR_PROXY,
+      managesNetwork: creds.managesNetwork === true,
       trustTunnel: () => remoteAccess.ensure(),
     }, haClient);
     await haClient.started();

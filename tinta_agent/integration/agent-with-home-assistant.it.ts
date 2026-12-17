@@ -126,6 +126,10 @@ describe('agent and Home Assistant', () => {
     await new Promise<void>(r => http.listen(0, '127.0.0.1', r));
     port = (http.address() as AddressInfo).port;
 
+    // As an earlier version left them: the first test is an update.
+    fs.writeFileSync(path.join(data, 'tinta_credentials.json'), JSON.stringify({
+      clientId: CLIENT_ID, agentToken: 'agent-token', externalUrl: 'https://hub.example.test', tunnelToken: null,
+    }));
     docker(
       'run', '-d', '--name', 'tinta-it-agent', '--network', 'host',
       '-v', `${config}:/config`, '-v', `${data}:/data`,
@@ -147,6 +151,21 @@ describe('agent and Home Assistant', () => {
     }
     home?.disconnect();
     await core?.close();
+  });
+
+  it('leaves the network settings of an existing installation alone', async () => {
+    await until(async () => expect(await homeState(SWITCH)).toBe('off'));
+    await new Promise(r => setTimeout(r, 15_000));
+    expect(await throughTunnel()).toBe(400); // refused, and it stays that way
+    expect(await home.sendCommand({ type: 'http/config' })).toMatchObject({ pending: null });
+    expect(home.isConnected()).toBe(true); // not restarted
+    expect(of('ha_address')).toEqual([]);
+
+    docker('stop', 'tinta-it-agent');
+    fs.rmSync(path.join(dir, 'data', 'tinta_credentials.json'));
+    heard.length = 0;
+    docker('start', 'tinta-it-agent');
+    await until(() => expect(of('register').length).toBe(1), 60_000);
   });
 
   it('enrolls and creates the switch, switched off', async () => {

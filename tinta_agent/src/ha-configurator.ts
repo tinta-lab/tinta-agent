@@ -35,6 +35,7 @@ export interface HAConfiguratorOptions {
   ssl: boolean;
   externalUrl: string;
   supervisorProxy?: boolean;
+  managesNetwork: boolean; // see Credentials
   // Home Assistant from 2026.8 on (ha-remote-access.ts). False: it still
   // reads configuration.yaml.
   trustTunnel: () => Promise<boolean>;
@@ -247,6 +248,11 @@ export async function configureHAForTunnel(
     } catch (err: any) {
       console.warn(`[HA Configurator] Could not set external_url: ${err.message}`);
     }
+  }
+
+  if (!opts.managesNetwork) {
+    log('Installed before 2026.12.0 — network settings are left as they are');
+    return;
   }
 
   // trusted_proxies — runs independently of external_url result

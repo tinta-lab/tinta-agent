@@ -147,8 +147,8 @@ describe('RemoteAccess', () => {
 describe('configuration.yaml', () => {
   let dir: string;
   const file = () => path.join(dir, 'configuration.yaml');
-  const run = (trustTunnel: () => Promise<boolean>) => configureHAForTunnel({
-    haHost: 'x', haPort: 1, token: '', ssl: false, externalUrl: 'https://hub.example.test', trustTunnel,
+  const run = (trustTunnel: () => Promise<boolean>, managesNetwork = true) => configureHAForTunnel({
+    haHost: 'x', haPort: 1, token: '', ssl: false, externalUrl: 'https://hub.example.test', managesNetwork, trustTunnel,
   }, undefined);
 
   beforeEach(() => {
@@ -167,6 +167,13 @@ describe('configuration.yaml', () => {
     expect(fs.readFileSync(file(), 'utf8')).toBe('default_config:\n');
     await run(async () => false);
     expect(fs.readFileSync(file(), 'utf8')).toContain('use_x_forwarded_for: true');
+  });
+
+  it('and all other network settings stay as they are where the agent was installed before', async () => {
+    const trustTunnel = vi.fn(async () => false);
+    await run(trustTunnel, false);
+    expect(trustTunnel).not.toHaveBeenCalled();
+    expect(fs.readFileSync(file(), 'utf8')).toBe('default_config:\n');
   });
 
   it('loses our section once it is no longer read, and only ours', async () => {

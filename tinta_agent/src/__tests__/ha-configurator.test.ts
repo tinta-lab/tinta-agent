@@ -23,6 +23,7 @@ const baseOpts: HAConfiguratorOptions = {
   ssl: false,
   externalUrl: 'https://hub-test123.tinta-lab.de',
   supervisorProxy: true,
+  managesNetwork: true,
   trustTunnel: async () => true,
 };
 

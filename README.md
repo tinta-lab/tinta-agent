@@ -18,7 +18,7 @@ Home Assistant (in the home)
 ```
 
 - **Status**: reports every 30 seconds that it is there, and every 5 minutes a few numbers (see [Privacy](#privacy)).
-- **Remote access**: runs its own Cloudflare Tunnel, so no router or port setup is needed. If Home Assistant refuses the tunnel, the agent adds it to the trusted proxies, which restarts Home Assistant once.
+- **Remote access**: runs its own Cloudflare Tunnel, so no router or port setup is needed. If Home Assistant refuses the tunnel after the installation, the agent adds it to the trusted proxies, which restarts Home Assistant once. Agents installed before 2026.12.0 leave the network settings alone; to let the agent manage them, remove the add-on and install it again with a new code.
 - **Support access**: only when the household opens it, for a limited time (see [Support access](#support-access)).
 - **Automations**: creates automations from Tinta Lab templates. They start switched off and can be edited like your own.
 - **Commands**: carries out a fixed set of actions on lights, switches, covers, climate devices and alarm panels (`src/entities.ts`) when Tinta Lab asks for them.

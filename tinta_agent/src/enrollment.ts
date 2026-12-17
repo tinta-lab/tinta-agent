@@ -23,6 +23,11 @@ export interface Credentials {
   agentToken: string;
   externalUrl: string;
   tunnelToken?: string | null;
+  // Set when the agent is installed, kept with the credentials. Only then may
+  // it change Home Assistant's web server settings: where it was installed
+  // before 2026.12.0, remote access was set up already, and an update must
+  // not touch it or restart Home Assistant.
+  managesNetwork?: boolean;
 }
 
 export interface EnrollLogger {
